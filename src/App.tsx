@@ -108,22 +108,57 @@ export default function App() {
 
       try {
         if (targetSource === 'mega') {
-          // Fetch the original Brazil list, the original Category index, the Country index,
-          // Free-TV HD, and FreeIPTV in parallel so EVERY channel from the previous lists is included!
+          // Fetch the original Brazil list, Pluto TV BR, Samsung TV Plus BR, Category index,
+          // Country index, Free-TV HD, Pluto TV US, Samsung TV Plus US, and Plex in parallel!
           const sourcesToFetch: {
             url: string;
             portal: string;
             defaultCountry?: string;
+            defaultCategory?: string;
           }[] = [
             {
               url: PLAYLIST_URLS.br,
               portal: 'IPTV-Org Brasil',
               defaultCountry: 'Brasil',
             },
+            {
+              url: PLAYLIST_URLS.brStreams,
+              portal: 'Brasil Direto',
+              defaultCountry: 'Brasil',
+            },
+            {
+              url: PLAYLIST_URLS.brPluto,
+              portal: 'Pluto TV Brasil',
+              defaultCountry: 'Brasil',
+              defaultCategory: 'Pluto TV Brasil',
+            },
+            {
+              url: PLAYLIST_URLS.brSamsung,
+              portal: 'Samsung TV Plus BR',
+              defaultCountry: 'Brasil',
+              defaultCategory: 'Samsung TV Plus',
+            },
             { url: PLAYLIST_URLS.all, portal: 'IPTV-Org Categorias' },
             { url: PLAYLIST_URLS.countryIndex, portal: 'IPTV-Org Países' },
             { url: PLAYLIST_URLS.freetv, portal: 'Free-TV HD' },
-            { url: PLAYLIST_URLS.freeiptv, portal: 'FreeIPTV' },
+            {
+              url: PLAYLIST_URLS.usPluto,
+              portal: 'Pluto TV',
+              defaultCountry: 'Estados Unidos',
+              defaultCategory: 'Pluto TV',
+            },
+            {
+              url: PLAYLIST_URLS.usSamsung,
+              portal: 'Samsung TV Plus',
+              defaultCountry: 'Estados Unidos',
+              defaultCategory: 'Samsung TV Plus',
+            },
+            {
+              url: PLAYLIST_URLS.usPlex,
+              portal: 'Plex TV',
+              defaultCountry: 'Estados Unidos',
+              defaultCategory: 'Plex TV',
+            },
           ];
 
           const responses = await Promise.allSettled(
@@ -139,6 +174,7 @@ export default function App() {
                 parseM3U(res.value, {
                   portalName: sourcesToFetch[idx].portal,
                   defaultCountry: sourcesToFetch[idx].defaultCountry,
+                  defaultCategory: sourcesToFetch[idx].defaultCategory,
                 })
               );
             }
@@ -154,6 +190,118 @@ export default function App() {
           setChannelsCache((prev) => ({
             ...prev,
             mega: merged,
+          }));
+        } else if (targetSource === 'br') {
+          const brSources: {
+            url: string;
+            portal: string;
+            defaultCountry: string;
+            defaultCategory?: string;
+          }[] = [
+            {
+              url: PLAYLIST_URLS.br,
+              portal: 'IPTV-Org Brasil',
+              defaultCountry: 'Brasil',
+            },
+            {
+              url: PLAYLIST_URLS.brStreams,
+              portal: 'Brasil Direto',
+              defaultCountry: 'Brasil',
+            },
+            {
+              url: PLAYLIST_URLS.brPluto,
+              portal: 'Pluto TV Brasil',
+              defaultCountry: 'Brasil',
+              defaultCategory: 'Pluto TV Brasil',
+            },
+            {
+              url: PLAYLIST_URLS.brSamsung,
+              portal: 'Samsung TV Plus BR',
+              defaultCountry: 'Brasil',
+              defaultCategory: 'Samsung TV Plus',
+            },
+          ];
+
+          const responses = await Promise.allSettled(
+            brSources.map((item) =>
+              fetch(item.url).then((r) => (r.ok ? r.text() : ''))
+            )
+          );
+
+          const parsedLists: Channel[][] = [];
+          responses.forEach((res, idx) => {
+            if (res.status === 'fulfilled' && res.value) {
+              parsedLists.push(
+                parseM3U(res.value, {
+                  portalName: brSources[idx].portal,
+                  defaultCountry: brSources[idx].defaultCountry,
+                  defaultCategory: brSources[idx].defaultCategory,
+                })
+              );
+            }
+          });
+
+          const merged = mergeChannelLists(parsedLists);
+          setChannelsCache((prev) => ({
+            ...prev,
+            br: merged,
+          }));
+        } else if (targetSource === 'freeiptv') {
+          const fastSources = [
+            {
+              url: PLAYLIST_URLS.brPluto,
+              portal: 'Pluto TV Brasil',
+              defaultCountry: 'Brasil',
+              defaultCategory: 'Pluto TV Brasil',
+            },
+            {
+              url: PLAYLIST_URLS.brSamsung,
+              portal: 'Samsung TV Plus BR',
+              defaultCountry: 'Brasil',
+              defaultCategory: 'Samsung TV Plus',
+            },
+            {
+              url: PLAYLIST_URLS.usPluto,
+              portal: 'Pluto TV EUA',
+              defaultCountry: 'Estados Unidos',
+              defaultCategory: 'Pluto TV',
+            },
+            {
+              url: PLAYLIST_URLS.usSamsung,
+              portal: 'Samsung TV Plus EUA',
+              defaultCountry: 'Estados Unidos',
+              defaultCategory: 'Samsung TV Plus',
+            },
+            {
+              url: PLAYLIST_URLS.usPlex,
+              portal: 'Plex TV',
+              defaultCountry: 'Estados Unidos',
+              defaultCategory: 'Plex TV',
+            },
+          ];
+
+          const responses = await Promise.allSettled(
+            fastSources.map((item) =>
+              fetch(item.url).then((r) => (r.ok ? r.text() : ''))
+            )
+          );
+
+          const parsedLists: Channel[][] = [];
+          responses.forEach((res, idx) => {
+            if (res.status === 'fulfilled' && res.value) {
+              parsedLists.push(
+                parseM3U(res.value, {
+                  portalName: fastSources[idx].portal,
+                  defaultCountry: fastSources[idx].defaultCountry,
+                  defaultCategory: fastSources[idx].defaultCategory,
+                })
+              );
+            }
+          });
+
+          setChannelsCache((prev) => ({
+            ...prev,
+            freeiptv: mergeChannelLists(parsedLists),
           }));
         } else if (targetSource === 'custom') {
           const urlToFetch = customM3uUrl || customUrlInput.trim();
@@ -180,9 +328,7 @@ export default function App() {
             );
           }
           const text = await response.text();
-          const parsed = parseM3U(text, {
-            defaultCountry: targetSource === 'br' ? 'Brasil' : undefined,
-          });
+          const parsed = parseM3U(text);
 
           setChannelsCache((prev) => ({
             ...prev,

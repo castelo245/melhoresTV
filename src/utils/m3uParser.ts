@@ -1,19 +1,25 @@
-import {
+import type {
   Channel,
   GroupingMode,
   PlaylistPortalInfo,
   PlaylistSource,
-} from '../types/channel';
+} from '../types/channel.ts';
 
 export const PLAYLIST_URLS = {
   countryIndex: 'https://iptv-org.github.io/iptv/index.country.m3u',
   all: 'https://iptv-org.github.io/iptv/index.category.m3u',
   br: 'https://iptv-org.github.io/iptv/countries/br.m3u',
+  brStreams: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/br.m3u',
+  brPluto: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/br_pluto.m3u',
+  brSamsung: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/br_samsung.m3u',
+  usPluto: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/us_pluto.m3u',
+  usSamsung: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/us_samsung.m3u',
+  usPlex: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/us_plex.m3u',
   por: 'https://iptv-org.github.io/iptv/languages/por.m3u',
   freetv:
     'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
   freeiptv:
-    'https://raw.githubusercontent.com/ipstreet312/freeiptv/master/all.m3u',
+    'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/us_plex.m3u',
 } as const;
 
 export const PLAYLIST_PORTALS: PlaylistPortalInfo[] = [
@@ -22,15 +28,15 @@ export const PLAYLIST_PORTALS: PlaylistPortalInfo[] = [
     name: 'Super Lista Mundial Unificada (Dividida por Países)',
     shortName: 'Todos Unidos (Por País)',
     description:
-      'Junta IPTV-Org Mundial + Free-TV HD + FreeIPTV divididos por países sem canais repetidos.',
-    url: PLAYLIST_URLS.countryIndex,
+      'Junta IPTV-Org Mundial + Brasil + Pluto TV + Samsung TV Plus + Free-TV HD + Plex divididos por países.',
+    url: '/lista.m3u',
   },
   {
     id: 'br',
-    name: 'Somente Brasil (Canais Nacionais e Regionais)',
-    shortName: 'Brasil',
-    description: 'Canais abertos, regionais e web TVs focados no Brasil.',
-    url: PLAYLIST_URLS.br,
+    name: 'Super Lista Brasil (TV Aberta + Pluto TV BR + Samsung TV Plus BR)',
+    shortName: 'Brasil Completo',
+    description: 'Une todos os canais do Brasil (countries/br.m3u + Pluto TV Brasil + Samsung TV Plus Brasil).',
+    url: '/brasil.m3u',
   },
   {
     id: 'por',
@@ -49,11 +55,11 @@ export const PLAYLIST_PORTALS: PlaylistPortalInfo[] = [
   },
   {
     id: 'freeiptv',
-    name: 'FreeIPTV Internacional',
-    shortName: 'FreeIPTV',
+    name: 'FAST TV Internacional (Pluto TV + Samsung TV Plus + Plex)',
+    shortName: 'Pluto & Samsung TV',
     description:
-      'Coleção alternativa mundial de canais abertos e transmissões FAST.',
-    url: PLAYLIST_URLS.freeiptv,
+      'Canais FAST gratuitos da Pluto TV, Samsung TV Plus e Plex TV.',
+    url: PLAYLIST_URLS.usPluto,
   },
   {
     id: 'all',
@@ -379,13 +385,11 @@ export function translateCategory(rawGroup: string): string {
   }
   const primary = rawGroup.split(';')[0].trim();
   if (!primary) return 'Variedades';
-  return CATEGORY_TRANSLATIONS[primary] || COUNTRY_TRANSLATIONS[primary] || primary;
+  return (
+    CATEGORY_TRANSLATIONS[primary] || COUNTRY_TRANSLATIONS[primary] || primary
+  );
 }
 
-/**
- * Resolves the Portuguese country name for a channel from its group-title,
- * tvg-country attribute, tvg-id suffix (e.g. "Globo.br@HD"), or fallback.
- */
 export function resolveChannelCountry(
   rawGroup: string,
   tvgId: string,
@@ -394,7 +398,6 @@ export function resolveChannelCountry(
 ): string {
   if (defaultCountry) return defaultCountry;
 
-  // 1. Check explicit tvg-country attribute
   if (tvgCountry) {
     const code = tvgCountry.toLowerCase().trim();
     if (ISO_TO_COUNTRY[code]) return ISO_TO_COUNTRY[code];
@@ -403,10 +406,8 @@ export function resolveChannelCountry(
     }
   }
 
-  // 2. Check if group-title is a known Country name (as in index.country.m3u and Free-TV)
   if (rawGroup) {
     const primaryGroup = rawGroup.split(';')[0].trim();
-    // Clean up emojis or flags if present in Free-TV group-titles
     const cleanGroup = primaryGroup
       .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')
       .trim();
@@ -414,13 +415,15 @@ export function resolveChannelCountry(
     if (COUNTRY_TRANSLATIONS[cleanGroup]) {
       return COUNTRY_TRANSLATIONS[cleanGroup];
     }
-    if (!CATEGORY_TRANSLATIONS[cleanGroup] && cleanGroup && cleanGroup !== 'Undefined') {
-      // In index.country.m3u, any non-category group-title is a country name
+    if (
+      !CATEGORY_TRANSLATIONS[cleanGroup] &&
+      cleanGroup &&
+      cleanGroup !== 'Undefined'
+    ) {
       return COUNTRY_TRANSLATIONS[cleanGroup] || cleanGroup;
     }
   }
 
-  // 3. Check tvg-id domain suffix, e.g. "Canal.br" or "RTP1.pt@SD"
   if (tvgId) {
     const idBeforeAt = tvgId.split('@')[0];
     const dotParts = idBeforeAt.split('.');
@@ -462,13 +465,10 @@ export function cleanChannelName(rawName: string): string {
 
 export interface ParseM3UOptions {
   defaultCountry?: string;
+  defaultCategory?: string;
   portalName?: string;
 }
 
-/**
- * Parses an M3U playlist string into an array of Channel objects,
- * extracting both Country and Category.
- */
 export function parseM3U(
   content: string,
   options: ParseM3UOptions = {}
@@ -488,6 +488,14 @@ export function parseM3U(
     } else if (!line.startsWith('#') && currentExtInf) {
       const streamUrl = line;
 
+      // Skip raw IP:Port streams that have no HLS path (e.g. http://79.127.238.228:14551)
+      // because neither browsers (hls.js) nor Roku TV HLS players can play raw TS sockets
+      const isRawSocketStream = /^https?:\/\/[\d.]+:\d+\/?$/i.test(streamUrl);
+      if (isRawSocketStream) {
+        currentExtInf = null;
+        continue;
+      }
+
       if (!seenUrls.has(streamUrl)) {
         seenUrls.add(streamUrl);
 
@@ -506,7 +514,6 @@ export function parseM3U(
         const tvgId = idMatch ? idMatch[1].trim() : '';
         const tvgCountry = countryAttrMatch ? countryAttrMatch[1].trim() : '';
 
-        // Skip adult content
         if (
           rawGroup.toLowerCase().includes('xxx') ||
           rawGroup.toLowerCase().includes('adult')
@@ -523,7 +530,9 @@ export function parseM3U(
         );
 
         const primaryGroup = rawGroup.split(';')[0].trim();
-        const group = CATEGORY_TRANSLATIONS[primaryGroup]
+        const group = options.defaultCategory
+          ? options.defaultCategory
+          : CATEGORY_TRANSLATIONS[primaryGroup]
           ? CATEGORY_TRANSLATIONS[primaryGroup]
           : country !== 'Internacional' &&
             (COUNTRY_TRANSLATIONS[primaryGroup] || primaryGroup === country)
@@ -553,11 +562,6 @@ export function parseM3U(
   return channels;
 }
 
-/**
- * Merges multiple parsed channel arrays, deduplicating by stream URL and enriching
- * category/country metadata when a channel appears in both country and category lists.
- * Orders priority countries (Brasil, Portugal, EUA, etc.) first so the grid never starts with Afghanistan.
- */
 export function mergeChannelLists(lists: Channel[][]): Channel[] {
   const byUrl = new Map<string, Channel>();
 
@@ -606,21 +610,22 @@ export function mergeChannelLists(lists: Channel[][]): Channel[] {
     const rankB = PRIORITY_COUNTRIES[b.country] || 999;
     if (rankA !== rankB) return rankA - rankB;
     if (a.country !== b.country) return a.country.localeCompare(b.country);
-    return 0;
+
+    // Within the same country, prioritize HTTPS streams over HTTP streams for higher reliability
+    const isHttpsA = a.url.startsWith('https://') ? 0 : 1;
+    const isHttpsB = b.url.startsWith('https://') ? 0 : 1;
+    if (isHttpsA !== isHttpsB) return isHttpsA - isHttpsB;
+
+    return a.name.localeCompare(b.name);
   });
 }
 
-/**
- * Generates a standard #EXTM3U playlist string compatible with Roku TV IPTV apps
- * and Roku Media Player (USB), grouped either by Country or Category.
- */
 export function generateM3UContent(
   channels: Channel[],
   groupBy: GroupingMode = 'country'
 ): string {
   const lines: string[] = ['#EXTM3U'];
 
-  // Sort channels by country (with Brasil first) so Roku TV lists look super organized
   const sortedChannels = [...channels].sort((a, b) => {
     const groupA = groupBy === 'country' ? a.country : a.group;
     const groupB = groupBy === 'country' ? b.country : b.group;

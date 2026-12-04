@@ -12,6 +12,8 @@ import {
   RefreshCw,
   X,
   Radio,
+  ShieldCheck,
+  SkipForward,
 } from 'lucide-react';
 import { Channel } from '../types/channel';
 import { ChannelLogo } from './ChannelLogo';
@@ -39,6 +41,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [usingProxy, setUsingProxy] = useState(false);
   const [volume, setVolume] = useState(0.85);
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -52,109 +55,120 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     detail: '',
   });
 
-  const initStream = useCallback(() => {
-    const video = videoRef.current;
-    if (!video) return;
+  const getProxiedUrl = (rawUrl: string) =>
+    `/api/proxy?url=${encodeURIComponent(rawUrl)}`;
 
-    setIsLoading(true);
-    setErrorState({ hasError: false, message: '', detail: '' });
+  const initStream = useCallback(
+    (forceProxy = false) => {
+      const video = videoRef.current;
+      if (!video) return;
 
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
+      setIsLoading(true);
+      setErrorState({ hasError: false, message: '', detail: '' });
 
-    // Check if URL is HTTP while page is HTTPS (Mixed Content warning)
-    const isMixedContent =
-      window.location.protocol === 'https:' &&
-      channel.url.startsWith('http://');
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
 
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 60,
-        manifestLoadingTimeOut: 12000,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingTimeOut: 12000,
-      });
+      // Always route http:// streams through our HTTPS backend proxy (/api/proxy)
+      // so the browser NEVER blocks them for Mixed Content (HTTP inside HTTPS).
+      // Also use the proxy if direct HTTPS failed due to CORS.
+      const shouldUseProxy = forceProxy || channel.url.startsWith('http://');
+      setUsingProxy(shouldUseProxy);
 
-      hlsRef.current = hls;
-      hls.loadSource(channel.url);
-      hls.attachMedia(video);
+      const effectiveStreamUrl = shouldUseProxy
+        ? getProxiedUrl(channel.url)
+        : channel.url;
 
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setIsLoading(false);
-        video.volume = isMuted ? 0 : volume;
-        video
-          .play()
-          .then(() => {
-            setIsPlaying(true);
-          })
-          .catch(() => {
-            setIsPlaying(false);
-          });
-      });
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: true,
+          backBufferLength: 60,
+          manifestLoadingTimeOut: 10000,
+          manifestLoadingMaxRetry: 1,
+          levelLoadingTimeOut: 10000,
+        });
 
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
+        hlsRef.current = hls;
+        hls.loadSource(effectiveStreamUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
           setIsLoading(false);
-          setIsPlaying(false);
+          video.volume = isMuted ? 0 : volume;
+          video
+            .play()
+            .then(() => {
+              setIsPlaying(true);
+            })
+            .catch(() => {
+              setIsPlaying(false);
+            });
+        });
 
-          let message =
-            'Transmissão temporariamente indisponível ou bloqueada por CORS.';
-          let detail =
-            'O servidor deste canal pode estar offline no momento ou não permite reprodução direta no navegador (política de CORS / Mixed Content).';
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (data.fatal) {
+            hls.destroy();
+            hlsRef.current = null;
 
-          if (isMixedContent) {
-            message = 'Transmissão HTTP bloqueada pelo navegador (HTTPS).';
-            detail =
-              'Este canal utiliza um link HTTP não criptografado que o navegador bloqueia por segurança em páginas HTTPS.';
-          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            message =
-              'Não foi possível conectar ao servidor da transmissão ao vivo.';
-            detail =
-              'A fonte de vídeo pode estar fora do ar, com restrição geográfica (Geo-block) ou bloqueada por CORS no navegador.';
+            // If we tried direct HTTPS first and it failed (e.g. CORS block),
+            // automatically retry via our backend HTTPS proxy before showing an error!
+            if (!shouldUseProxy) {
+              initStream(true);
+              return;
+            }
+
+            setIsLoading(false);
+            setIsPlaying(false);
+
+            setErrorState({
+              hasError: true,
+              message:
+                'Sinal deste canal está temporariamente fora do ar na emissora.',
+              detail:
+                'Tentamos conectar diretamente e via túnel HTTPS seguro, mas o servidor original desta transmissão não respondeu ou está com bloqueio regional.',
+            });
           }
-
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = effectiveStreamUrl;
+        video.addEventListener('loadedmetadata', () => {
+          setIsLoading(false);
+          video
+            .play()
+            .then(() => setIsPlaying(true))
+            .catch(() => setIsPlaying(false));
+        });
+        video.addEventListener('error', () => {
+          if (!shouldUseProxy) {
+            initStream(true);
+            return;
+          }
+          setIsLoading(false);
           setErrorState({
             hasError: true,
-            message,
-            detail,
+            message: 'Sinal temporariamente indisponível na emissora.',
+            detail:
+              'Não foi possível receber pacotes de vídeo deste servidor no momento.',
           });
-          hls.destroy();
-        }
-      });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = channel.url;
-      video.addEventListener('loadedmetadata', () => {
-        setIsLoading(false);
-        video
-          .play()
-          .then(() => setIsPlaying(true))
-          .catch(() => setIsPlaying(false));
-      });
-      video.addEventListener('error', () => {
+        });
+      } else {
         setIsLoading(false);
         setErrorState({
           hasError: true,
-          message: 'Transmissão temporariamente offline ou bloqueada.',
+          message: 'Reprodutor HLS não suportado neste navegador.',
           detail:
-            'Não foi possível reproduzir o fluxo .m3u8 deste canal no seu navegador.',
+            'Tente utilizar um navegador atualizado compatível com Media Source Extensions.',
         });
-      });
-    } else {
-      setIsLoading(false);
-      setErrorState({
-        hasError: true,
-        message: 'Reprodutor HLS não suportado neste navegador.',
-        detail: 'Tente utilizar um navegador atualizado compatível com Media Source Extensions.',
-      });
-    }
-  }, [channel.url]);
+      }
+    },
+    [channel.url]
+  );
 
   useEffect(() => {
-    initStream();
+    initStream(false);
     return () => {
       if (hlsRef.current) {
         hlsRef.current.destroy();
@@ -177,7 +191,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const video = videoRef.current;
     if (!video || errorState.hasError) return;
     if (video.paused) {
-      video.play().then(() => setIsPlaying(true)).catch(() => {});
+      video
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {});
     } else {
       video.pause();
       setIsPlaying(false);
@@ -242,11 +259,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-2 text-xs text-slate-400">
-              <span>{channel.group}</span>
+              <span>{channel.country}</span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono text-[11px] text-slate-500 truncate max-w-[240px] sm:max-w-md">
-                HLS Stream (.m3u8)
-              </span>
+              <span>{channel.group}</span>
+              {usingProxy && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <ShieldCheck className="w-3 h-3" />
+                    Túnel HTTPS Ativo
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -297,12 +321,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-3 z-10">
               <div className="w-10 h-10 border-2 border-[#E11D48] border-t-transparent rounded-full animate-spin" />
               <p className="text-xs font-medium text-slate-300">
-                Conectando ao sinal ao vivo de {channel.name}...
+                Conectando ao sinal ao vivo de {channel.name}
+                {usingProxy ? ' (via Proxy HTTPS)...' : '...'}
               </p>
             </div>
           )}
 
-          {/* Friendly Error / CORS / Offline Overlay */}
+          {/* Friendly Offline Server Overlay */}
           {errorState.hasError && (
             <div className="absolute inset-0 bg-[#0B0E14]/95 flex flex-col items-center justify-center p-6 text-center z-20">
               <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 mb-3">
@@ -317,7 +342,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
-                  onClick={initStream}
+                  onClick={() => initStream(true)}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -329,7 +354,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     onClick={() => onSelectChannel(relatedChannels[0])}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-[#181E2B] hover:bg-[#222A3B] text-slate-200 border border-[#2A3346] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Tentar Próximo Canal de {channel.group}
+                    <SkipForward className="w-3.5 h-3.5" />
+                    Próximo Canal ({relatedChannels[0].name})
                   </button>
                 )}
               </div>
@@ -379,7 +405,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </div>
 
               <div className="hidden sm:flex items-center gap-2 pl-2 text-xs text-slate-300">
-                <span className="font-semibold text-[#F43F5E]">TRANSMISSÃO DIRETA</span>
+                <span className="font-semibold text-[#F43F5E]">
+                  TRANSMISSÃO DIRETA
+                </span>
                 <span aria-hidden="true">·</span>
                 <span className="truncate max-w-[200px]">{channel.name}</span>
               </div>
@@ -388,9 +416,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={initStream}
+                onClick={() => initStream(true)}
                 className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Recarregar Sinal"
+                title="Recarregar Sinal via Proxy HTTPS"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Recarregar Sinal</span>
@@ -412,18 +440,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         </div>
 
-        {/* Side Strip: Quick Zapping in the Same Category */}
+        {/* Side Strip: Quick Zapping in the Same Country/Category */}
         <div className="xl:col-span-1 border-t xl:border-t-0 xl:border-l border-[#1E2533] bg-[#0F131B] flex flex-col max-h-[320px] xl:max-h-[540px]">
           <div className="px-4 py-3 border-b border-[#1E2533] flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-300">
+            <span className="text-xs font-semibold text-slate-300 truncate">
               Mais em {channel.group}
             </span>
-            <span className="text-xs font-mono tabular-nums text-slate-500">
+            <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0">
               {relatedChannels.length} canais
             </span>
           </div>
           <div className="overflow-y-auto divide-y divide-[#181E2A] flex-1">
-            {relatedChannels.slice(0, 15).map((rel) => (
+            {relatedChannels.slice(0, 18).map((rel) => (
               <button
                 key={rel.id}
                 type="button"
@@ -441,14 +469,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     {rel.name}
                   </p>
                   <p className="text-[11px] text-slate-500 truncate">
-                    {rel.group} · AO VIVO
+                    {rel.country} · {rel.group}
                   </p>
                 </div>
               </button>
             ))}
             {relatedChannels.length === 0 && (
               <div className="p-6 text-center text-xs text-slate-500">
-                Nenhum outro canal nesta categoria.
+                Nenhum outro canal relacionado.
               </div>
             )}
           </div>

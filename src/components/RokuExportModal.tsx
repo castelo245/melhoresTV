@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Download,
@@ -8,11 +8,15 @@ import {
   Heart,
   Filter,
   Globe,
-  Usb,
-  Smartphone,
+  RefreshCw,
+  Link2,
 } from 'lucide-react';
 import { Channel, GroupingMode } from '../types/channel';
-import { downloadM3UFile, PLAYLIST_URLS } from '../utils/m3uParser';
+import {
+  downloadM3UFile,
+  generateM3UContent,
+  PLAYLIST_URLS,
+} from '../utils/m3uParser';
 
 interface RokuExportModalProps {
   isOpen: boolean;
@@ -35,6 +39,43 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportGroupBy, setExportGroupBy] = useState<GroupingMode>('country');
+  const [iboLinks, setIboLinks] = useState<{
+    worldByCountryUrl?: string;
+    brasilCompleteUrl?: string;
+    loading: boolean;
+    error?: string;
+  }>({ loading: false });
+
+  const [customPublicUrl, setCustomPublicUrl] = useState<string | null>(null);
+  const [isPublishingCustom, setIsPublishingCustom] = useState(false);
+
+  const fetchIboLinks = async () => {
+    setIboLinks((prev) => ({ ...prev, loading: true, error: undefined }));
+    try {
+      const res = await fetch('/api/ibo-links');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao gerar links');
+      setIboLinks({
+        worldByCountryUrl: data.worldByCountryUrl,
+        brasilCompleteUrl: data.brasilCompleteUrl,
+        loading: false,
+      });
+    } catch (err) {
+      setIboLinks({
+        loading: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao gerar links públicos para IBO Player',
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && !iboLinks.worldByCountryUrl && !iboLinks.loading) {
+      fetchIboLinks();
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -43,6 +84,31 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 2500);
     });
+  };
+
+  const handlePublishSelectionToIbo = async (channelsToPublish: Channel[]) => {
+    if (channelsToPublish.length === 0) return;
+    setIsPublishingCustom(true);
+    setCustomPublicUrl(null);
+    try {
+      const m3uContent = generateM3UContent(
+        channelsToPublish.slice(0, 2200),
+        exportGroupBy
+      );
+      const res = await fetch('/api/publish-custom-ibo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ m3uContent }),
+      });
+      const data = await res.json();
+      if (data.url) {
+        setCustomPublicUrl(data.url);
+      }
+    } catch {
+      // Ignore error
+    } finally {
+      setIsPublishingCustom(false);
+    }
   };
 
   return (
@@ -62,10 +128,10 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-display font-bold text-white">
-                Gerador de Lista M3U para Roku TV (Dividida por Países)
+                Links Públicos para IBO Player & Roku TV
               </h2>
               <p className="text-xs text-slate-400">
-                Baixe todos os portais unidos e organizados por país em um único arquivo .M3U
+                URLs públicas curtas sem bloqueio de login e otimizadas para a memória da Roku TV
               </p>
             </div>
           </div>
@@ -81,19 +147,153 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
         </div>
 
         <div className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
-          {/* Option 1: Download Customized M3U Files */}
+          {/* Option 1: Direct Unauthenticated Public URLs for IBO Player */}
           <div>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <h3 className="text-sm font-display font-semibold text-white">
+                1. Links Públicos Diretos para IBO Player (Roku TV / Smart TV)
+              </h3>
+              <button
+                type="button"
+                onClick={fetchIboLinks}
+                disabled={iboLinks.loading}
+                className="inline-flex items-center gap-1 text-xs text-[#F43F5E] hover:underline cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${iboLinks.loading ? 'animate-spin' : ''}`}
+                />
+                Atualizar Links
+              </button>
+            </div>
+            <p className="text-xs text-slate-400 mb-3.5 leading-relaxed">
+              O IBO Player na Roku TV não aceita links privados (<code className="text-slate-300">ais-pre...</code>) nem listas gigantes acima de 3MB (<code className="text-slate-300">index.country.m3u</code>). Use os <strong>links públicos curtos abaixo</strong>, criados especialmente no tamanho que o IBO Player carrega rápido:
+            </p>
+
+            {iboLinks.loading ? (
+              <div className="p-5 rounded-xl bg-[#141923] border border-[#222A3A] flex items-center justify-center gap-3 text-xs text-slate-300">
+                <div className="w-4 h-4 border-2 border-[#E11D48] border-t-transparent rounded-full animate-spin" />
+                Gerando URLs públicas compatíveis com IBO Player...
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {/* 1. World by Country IBO Link */}
+                {iboLinks.worldByCountryUrl && (
+                  <div className="p-3.5 rounded-xl bg-[#161D2B] border border-[#E11D48]/60 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-white block">
+                        Super Lista Mundial por Países (Brasil + Pluto TV + Portugal + EUA + Mundo — Otimizada IBO Player)
+                      </span>
+                      <code className="text-xs font-mono text-[#F43F5E] truncate block mt-0.5">
+                        {iboLinks.worldByCountryUrl}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyUrl(
+                          iboLinks.worldByCountryUrl!,
+                          'iboWorld'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'iboWorld' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Copiado!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar Link IBO
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {/* 2. Brasil Completo (br.m3u + Pluto TV Brasil + Samsung TV Plus BR) */}
+                {iboLinks.brasilCompleteUrl && (
+                  <div className="p-3.5 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-white block">
+                        Super Lista Brasil Completa (br.m3u + Pluto TV Brasil + Samsung TV Plus — Leve e Rápida)
+                      </span>
+                      <code className="text-xs font-mono text-emerald-400 truncate block mt-0.5">
+                        {iboLinks.brasilCompleteUrl}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyUrl(
+                          iboLinks.brasilCompleteUrl!,
+                          'iboBrasil'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#1C2333] hover:bg-[#252E42] text-slate-200 border border-[#2D384F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'iboBrasil' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          Copiado!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar Brasil IBO
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {/* 3. Free-TV Global HD (GitHub Raw - ~580KB, Divided by Countries) */}
+                <div className="p-3.5 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-white block">
+                      Lista Mundial Free-TV HD por Países (GitHub Direto — 580 KB)
+                    </span>
+                    <code className="text-[11px] font-mono text-slate-400 truncate block mt-0.5">
+                      {PLAYLIST_URLS.freetv}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyUrl(PLAYLIST_URLS.freetv, 'freetv')
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#1C2333] hover:bg-[#252E42] text-slate-200 border border-[#2D384F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === 'freetv' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar Free-TV
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Option 2: Create a Custom Public Link or Download File */}
+          <div className="pt-4 border-t border-[#1E2636]">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <div>
                 <h3 className="text-sm font-display font-semibold text-white">
-                  1. Baixar Arquivo .M3U Unificado
+                  2. Gerar Link Público ou Baixar Arquivo .M3U Personalizado
                 </h3>
                 <p className="text-xs text-slate-400">
-                  O arquivo já coloca Brasil e Portugal no topo e agrupa cada canal pelo seu país.
+                  Escolha como dividir as pastas na sua Roku TV:
                 </p>
               </div>
 
-              {/* Grouping Switcher for Exported File */}
               <div className="flex items-center p-1 bg-[#141A26] border border-[#242E42] rounded-xl text-xs">
                 <button
                   type="button"
@@ -120,38 +320,66 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
               </div>
             </div>
 
+            {customPublicUrl && (
+              <div className="mb-4 p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-emerald-300 block">
+                    Seu Link Público Personalizado para o IBO Player está pronto:
+                  </span>
+                  <code className="text-xs font-mono text-white truncate block mt-0.5">
+                    {customPublicUrl}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyUrl(customPublicUrl, 'customIbo')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                >
+                  {copiedKey === 'customIbo' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Copiado!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Copiar Link
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {/* Complete Unified Multi-Portal List by Country */}
+              {/* Generate Public URL for Current Filter */}
               <button
                 type="button"
-                disabled={allCurrentChannels.length === 0}
-                onClick={() =>
-                  downloadM3UFile(
-                    allCurrentChannels,
-                    `melhorestv-mundial-por-${exportGroupBy === 'country' ? 'paises' : 'categorias'}.m3u`,
-                    exportGroupBy
-                  )
-                }
-                className="flex flex-col justify-between p-4 rounded-xl bg-[#161D2B] border-2 border-[#E11D48]/70 hover:border-[#E11D48] disabled:opacity-40 text-left transition-all cursor-pointer"
+                disabled={filteredChannels.length === 0 || isPublishingCustom}
+                onClick={() => handlePublishSelectionToIbo(filteredChannels)}
+                className="flex flex-col justify-between p-4 rounded-xl bg-[#161D2B] border border-[#2C3852] hover:border-[#E11D48] disabled:opacity-40 text-left transition-all cursor-pointer"
               >
                 <div>
                   <div className="flex items-center justify-between text-[#F43F5E] mb-2">
-                    <Globe className="w-4 h-4" />
-                    <Download className="w-4 h-4" />
+                    <Link2 className="w-4 h-4" />
+                    <span className="text-[10px] font-semibold uppercase">
+                      IBO Player URL
+                    </span>
                   </div>
-                  <p className="text-xs font-semibold text-white mb-0.5">
-                    Super Lista Completa ({sourceLabel})
+                  <p className="text-xs font-semibold text-white mb-0.5 truncate">
+                    Gerar Link: {selectedGroup}
                   </p>
-                  <p className="text-[11px] text-slate-300 font-mono tabular-nums">
-                    {allCurrentChannels.length} canais unidos
+                  <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+                    {filteredChannels.length} canais
                   </p>
                 </div>
                 <span className="mt-3 text-[11px] font-semibold text-[#F43F5E]">
-                  Baixar todos por {exportGroupBy === 'country' ? 'País' : 'Categoria'} (.m3u)
+                  {isPublishingCustom
+                    ? 'Gerando link...'
+                    : 'Criar URL pública curta'}
                 </span>
               </button>
 
-              {/* Current Selected Country / Filter M3U */}
+              {/* Download Current Filter M3U File */}
               <button
                 type="button"
                 disabled={filteredChannels.length === 0}
@@ -170,37 +398,31 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
                     <Download className="w-4 h-4" />
                   </div>
                   <p className="text-xs font-semibold text-white mb-0.5 truncate">
-                    Recorte: {selectedGroup}
+                    Baixar Arquivo: {selectedGroup}
                   </p>
                   <p className="text-[11px] text-slate-400 font-mono tabular-nums">
-                    {filteredChannels.length} canais
+                    {filteredChannels.length} canais (.m3u)
                   </p>
                 </div>
                 <span className="mt-3 text-[11px] font-medium text-emerald-400 truncate">
-                  Baixar apenas {selectedGroup}
+                  Para Pen Drive / Upload
                 </span>
               </button>
 
-              {/* Favorites M3U */}
+              {/* Favorites Public Link or Download */}
               <button
                 type="button"
-                disabled={favoriteChannels.length === 0}
-                onClick={() =>
-                  downloadM3UFile(
-                    favoriteChannels,
-                    'melhorestv-meus-favoritos.m3u',
-                    exportGroupBy
-                  )
-                }
-                className="flex flex-col justify-between p-4 rounded-xl bg-[#141A26] border border-[#242E42] hover:border-[#E11D48] disabled:opacity-40 disabled:hover:border-[#242E42] text-left transition-all cursor-pointer disabled:cursor-not-allowed"
+                disabled={favoriteChannels.length === 0 || isPublishingCustom}
+                onClick={() => handlePublishSelectionToIbo(favoriteChannels)}
+                className="flex flex-col justify-between p-4 rounded-xl bg-[#141A26] border border-[#242E42] hover:border-[#E11D48] disabled:opacity-40 text-left transition-all cursor-pointer disabled:cursor-not-allowed"
               >
                 <div>
                   <div className="flex items-center justify-between text-sky-400 mb-2">
                     <Heart className="w-4 h-4 fill-current" />
-                    <Download className="w-4 h-4" />
+                    <Link2 className="w-4 h-4" />
                   </div>
                   <p className="text-xs font-semibold text-white mb-0.5">
-                    Meus Favoritos
+                    Link dos Meus Favoritos
                   </p>
                   <p className="text-[11px] text-slate-400">
                     {favoriteChannels.length > 0
@@ -209,138 +431,9 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
                   </p>
                 </div>
                 <span className="mt-3 text-[11px] font-medium text-sky-400">
-                  melhorestv-favoritos.m3u
+                  Gerar URL para IBO Player
                 </span>
               </button>
-            </div>
-          </div>
-
-          {/* Option 2: Direct URL for Roku TV IPTV Apps */}
-          <div className="pt-4 border-t border-[#1E2636]">
-            <h3 className="text-sm font-display font-semibold text-white mb-1">
-              2. Links Diretos (URL M3U) Divididos por Países para Roku TV
-            </h3>
-            <p className="text-xs text-slate-400 mb-3.5">
-              Se você preferir digitar uma <strong>URL direta</strong> no aplicativo da sua Roku TV (sem usar Pen Drive):
-            </p>
-
-            <div className="space-y-2.5">
-              <div className="p-3 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <span className="text-xs font-semibold text-white block">
-                    Lista Mundial Completa Dividida por Países (IPTV-Org Country Index)
-                  </span>
-                  <code className="text-[11px] font-mono text-slate-400 truncate block">
-                    {PLAYLIST_URLS.countryIndex}
-                  </code>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleCopyUrl(PLAYLIST_URLS.countryIndex, 'countryIndex')
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {copiedKey === 'countryIndex' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Copiado!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copiar URL por Países
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <span className="text-xs font-semibold text-white block">
-                    Portal Free-TV Global HD (Dividido por Países)
-                  </span>
-                  <code className="text-[11px] font-mono text-slate-400 truncate block">
-                    {PLAYLIST_URLS.freetv}
-                  </code>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopyUrl(PLAYLIST_URLS.freetv, 'freetv')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1C2333] hover:bg-[#252E42] text-slate-200 border border-[#2D384F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {copiedKey === 'freetv' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      Copiado!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copiar Free-TV
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <span className="text-xs font-semibold text-white block">
-                    Lista Somente Brasil (Mais leve e rápida para Roku TV)
-                  </span>
-                  <code className="text-[11px] font-mono text-slate-400 truncate block">
-                    {PLAYLIST_URLS.br}
-                  </code>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopyUrl(PLAYLIST_URLS.br, 'br')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1C2333] hover:bg-[#252E42] text-slate-200 border border-[#2D384F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {copiedKey === 'br' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      Copiado!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copiar URL Brasil
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Step-by-Step Guide for Roku TV */}
-          <div className="pt-4 border-t border-[#1E2636] grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl bg-[#121620] border border-[#1E2534]">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white mb-2">
-                <Smartphone className="w-4 h-4 text-[#F43F5E]" />
-                <span>Como usar todos os portais juntos na Roku</span>
-              </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Clique no primeiro botão acima (
-                <strong className="text-slate-200">
-                  Super Lista Completa
-                </strong>
-                ). Ele junta automaticamente os canais da{' '}
-                <strong className="text-slate-200">
-                  IPTV-Org + Free-TV + FreeIPTV
-                </strong>{' '}
-                em um único arquivo <code className="text-slate-200">.m3u</code> já separado em pastas por país (<code className="text-slate-200">group-title="Brasil"</code>, <code className="text-slate-200">group-title="Estados Unidos"</code>, etc.).
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl bg-[#121620] border border-[#1E2534]">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white mb-2">
-                <Usb className="w-4 h-4 text-emerald-400" />
-                <span>Abrir via Pen Drive ou App IPTV</span>
-              </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Você pode fazer upload desse arquivo <code className="text-slate-200">.m3u</code> no portal web do seu aplicativo na Roku TV (como <em>IBO Player</em>, <em>M3U Playlist Player</em> ou <em>Smart IPTV</em>) ou colocá-lo em um Pen Drive para abrir no <strong>Roku Media Player</strong>.
-              </p>
             </div>
           </div>
         </div>
