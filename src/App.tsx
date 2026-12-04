@@ -108,8 +108,27 @@ export default function App() {
 
       try {
         if (targetSource === 'mega') {
-          // Fetch the original Brazil list, Pluto TV BR, Samsung TV Plus BR, Category index,
-          // Country index, Free-TV HD, Pluto TV US, Samsung TV Plus US, and Plex in parallel!
+          // First load our pre-verified 100% online #EXTM3U channels (Brasil + Pluto TV + Samsung TV Plus + Portugal + Mundo)
+          // so the user never hits dead servers by default.
+          const verifiedRes = await fetch('/api/verified-channels');
+          if (verifiedRes.ok) {
+            const verifiedData = await verifiedRes.json();
+            if (
+              Array.isArray(verifiedData.channels) &&
+              verifiedData.channels.length > 0
+            ) {
+              setChannelsCache((prev) => ({
+                ...prev,
+                mega: verifiedData.channels,
+                br: verifiedData.channels.filter(
+                  (c: Channel) => c.country === 'Brasil'
+                ),
+              }));
+              return;
+            }
+          }
+
+          // Fallback if /api/verified-channels is unavailable
           const sourcesToFetch: {
             url: string;
             portal: string;
@@ -138,27 +157,7 @@ export default function App() {
               defaultCountry: 'Brasil',
               defaultCategory: 'Samsung TV Plus',
             },
-            { url: PLAYLIST_URLS.all, portal: 'IPTV-Org Categorias' },
-            { url: PLAYLIST_URLS.countryIndex, portal: 'IPTV-Org Países' },
             { url: PLAYLIST_URLS.freetv, portal: 'Free-TV HD' },
-            {
-              url: PLAYLIST_URLS.usPluto,
-              portal: 'Pluto TV',
-              defaultCountry: 'Estados Unidos',
-              defaultCategory: 'Pluto TV',
-            },
-            {
-              url: PLAYLIST_URLS.usSamsung,
-              portal: 'Samsung TV Plus',
-              defaultCountry: 'Estados Unidos',
-              defaultCategory: 'Samsung TV Plus',
-            },
-            {
-              url: PLAYLIST_URLS.usPlex,
-              portal: 'Plex TV',
-              defaultCountry: 'Estados Unidos',
-              defaultCategory: 'Plex TV',
-            },
           ];
 
           const responses = await Promise.allSettled(
@@ -192,6 +191,21 @@ export default function App() {
             mega: merged,
           }));
         } else if (targetSource === 'br') {
+          const verifiedRes = await fetch('/api/verified-channels?country=Brasil');
+          if (verifiedRes.ok) {
+            const verifiedData = await verifiedRes.json();
+            if (
+              Array.isArray(verifiedData.channels) &&
+              verifiedData.channels.length > 0
+            ) {
+              setChannelsCache((prev) => ({
+                ...prev,
+                br: verifiedData.channels,
+              }));
+              return;
+            }
+          }
+
           const brSources: {
             url: string;
             portal: string;

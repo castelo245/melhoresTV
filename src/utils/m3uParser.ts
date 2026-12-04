@@ -641,14 +641,16 @@ export function generateM3UContent(
   });
 
   for (const ch of sortedChannels) {
-    const safeName = ch.name.replace(/,/g, ' ');
-    const tvgIdAttr = ch.tvgId ? ` tvg-id="${ch.tvgId}"` : '';
-    const logoAttr = ch.logo ? ` tvg-logo="${ch.logo}"` : '';
-    const groupTitle = groupBy === 'country' ? ch.country : ch.group;
-    const groupAttr = groupTitle ? ` group-title="${groupTitle}"` : '';
+    const safeName = ch.name.replace(/["\r\n,]/g, ' ').trim();
+    const safeId = (ch.tvgId || safeName.replace(/\s+/g, '')).replace(/"/g, '');
+    const safeLogo = (ch.logo || '').replace(/"/g, '');
+    const groupTitle = (groupBy === 'country' ? ch.country : ch.group).replace(
+      /"/g,
+      ''
+    );
 
     lines.push(
-      `#EXTINF:-1${tvgIdAttr}${logoAttr}${groupAttr},${safeName}`,
+      `#EXTINF:-1 tvg-id="${safeId}" tvg-name="${safeName}" tvg-logo="${safeLogo}" group-title="${groupTitle}",${safeName}`,
       ch.url
     );
   }

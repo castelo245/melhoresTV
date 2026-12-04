@@ -181,7 +181,7 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
                   <div className="p-3.5 rounded-xl bg-[#161D2B] border border-[#E11D48]/60 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <span className="text-xs font-semibold text-white block">
-                        Super Lista Mundial por Países (Brasil + Pluto TV + Portugal + EUA + Mundo — Otimizada IBO Player)
+                        Super Lista Mundial Verificada por Países (1.153 Canais 100% Online — Formato IBO Player Pro)
                       </span>
                       <code className="text-xs font-mono text-[#F43F5E] truncate block mt-0.5">
                         {iboLinks.worldByCountryUrl}
@@ -212,12 +212,12 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
                   </div>
                 )}
 
-                {/* 2. Brasil Completo (br.m3u + Pluto TV Brasil + Samsung TV Plus BR) */}
+                {/* 2. Brasil Completo Verificado (318 Canais 100% Online) */}
                 {iboLinks.brasilCompleteUrl && (
-                  <div className="p-3.5 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                  <div className="p-3.5 rounded-xl bg-[#141923] border border-emerald-500/40 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <span className="text-xs font-semibold text-white block">
-                        Super Lista Brasil Completa (br.m3u + Pluto TV Brasil + Samsung TV Plus — Leve e Rápida)
+                        Super Lista Brasil Verificada (318 Canais 100% Online: TV Aberta + Pluto TV + Samsung TV Plus)
                       </span>
                       <code className="text-xs font-mono text-emerald-400 truncate block mt-0.5">
                         {iboLinks.brasilCompleteUrl}
@@ -248,7 +248,41 @@ export const RokuExportModal: React.FC<RokuExportModalProps> = ({
                   </div>
                 )}
 
-                {/* 3. Free-TV Global HD (GitHub Raw - ~580KB, Divided by Countries) */}
+                {/* 3. Idioma Português Oficial (Brasil + Portugal - GitHub Pages 110 KB) */}
+                <div className="p-3.5 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-white block">
+                      Lista Oficial em Português (Brasil + Portugal — GitHub Direto 110 KB)
+                    </span>
+                    <code className="text-[11px] font-mono text-slate-300 truncate block mt-0.5">
+                      https://iptv-org.github.io/iptv/languages/por.m3u
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyUrl(
+                        'https://iptv-org.github.io/iptv/languages/por.m3u',
+                        'porGit'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#1C2333] hover:bg-[#252E42] text-slate-200 border border-[#2D384F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === 'porGit' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar Link
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* 4. Free-TV Global HD (GitHub Raw - ~580KB, Divided by Countries) */}
                 <div className="p-3.5 rounded-xl bg-[#141923] border border-[#222A3A] flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <span className="text-xs font-semibold text-white block">

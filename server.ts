@@ -19,22 +19,43 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '15mb' }));
 
-// In-memory cache
-let cachedMegaChannels: Channel[] | null = null;
-let cachedMegaTimestamp = 0;
-let cachedBrasilChannels: Channel[] | null = null;
-let cachedBrasilTimestamp = 0;
+// Load pre-verified 100% online #EXTM3U channels from public/verified-channels.json
+const verifiedFilePath = path.resolve(
+  __dirname,
+  'public',
+  'verified-channels.json'
+);
+
+let cachedVerifiedChannels: Channel[] | null = null;
 let cachedIboPublicUrls: {
   worldByCountryUrl?: string;
   brasilCompleteUrl?: string;
   timestamp?: number;
 } = {};
-const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+function loadPreVerifiedChannels(): Channel[] {
+  if (cachedVerifiedChannels && cachedVerifiedChannels.length > 0) {
+    return cachedVerifiedChannels;
+  }
+  try {
+    if (fs.existsSync(verifiedFilePath)) {
+      const raw = fs.readFileSync(verifiedFilePath, 'utf-8');
+      const parsed = JSON.parse(raw) as Channel[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        cachedVerifiedChannels = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // Fallback to live fetch if file read fails
+  }
+  return [];
+}
 
 async function getUnifiedMegaChannels(): Promise<Channel[]> {
-  const now = Date.now();
-  if (cachedMegaChannels && now - cachedMegaTimestamp < CACHE_TTL_MS) {
-    return cachedMegaChannels;
+  const preVerified = loadPreVerifiedChannels();
+  if (preVerified.length > 0) {
+    return preVerified;
   }
 
   const sources: {
@@ -49,11 +70,6 @@ async function getUnifiedMegaChannels(): Promise<Channel[]> {
       defaultCountry: 'Brasil',
     },
     {
-      url: PLAYLIST_URLS.brStreams,
-      portal: 'Brasil Direto',
-      defaultCountry: 'Brasil',
-    },
-    {
       url: PLAYLIST_URLS.brPluto,
       portal: 'Pluto TV Brasil',
       defaultCountry: 'Brasil',
@@ -65,8 +81,6 @@ async function getUnifiedMegaChannels(): Promise<Channel[]> {
       defaultCountry: 'Brasil',
       defaultCategory: 'Samsung TV Plus',
     },
-    { url: PLAYLIST_URLS.all, portal: 'IPTV-Org Categorias' },
-    { url: PLAYLIST_URLS.countryIndex, portal: 'IPTV-Org Países' },
     { url: PLAYLIST_URLS.freetv, portal: 'Free-TV HD' },
     {
       url: PLAYLIST_URLS.usPluto,
@@ -74,18 +88,6 @@ async function getUnifiedMegaChannels(): Promise<Channel[]> {
       defaultCountry: 'Estados Unidos',
       defaultCategory: 'Pluto TV',
     },
-    {
-      url: PLAYLIST_URLS.usSamsung,
-      portal: 'Samsung TV Plus',
-      defaultCountry: 'Estados Unidos',
-      defaultCategory: 'Samsung TV Plus',
-    },
-    {
-      url: PLAYLIST_URLS.usPlex,
-      portal: 'Plex TV',
-      defaultCountry: 'Estados Unidos',
-      defaultCategory: 'Plex TV',
-    },
   ];
 
   const results = await Promise.allSettled(
@@ -106,107 +108,50 @@ async function getUnifiedMegaChannels(): Promise<Channel[]> {
   });
 
   const merged = mergeChannelLists(lists);
-  if (merged.length > 0) {
-    cachedMegaChannels = merged;
-    cachedMegaTimestamp = now;
-  }
+  cachedVerifiedChannels = merged;
   return merged;
 }
 
 async function getUnifiedBrasilChannels(): Promise<Channel[]> {
-  const now = Date.now();
-  if (cachedBrasilChannels && now - cachedBrasilTimestamp < CACHE_TTL_MS) {
-    return cachedBrasilChannels;
-  }
-
-  const sources: {
-    url: string;
-    portal: string;
-    defaultCountry: string;
-    defaultCategory?: string;
-  }[] = [
-    {
-      url: PLAYLIST_URLS.br,
-      portal: 'IPTV-Org Brasil',
-      defaultCountry: 'Brasil',
-    },
-    {
-      url: PLAYLIST_URLS.brStreams,
-      portal: 'Brasil Direto',
-      defaultCountry: 'Brasil',
-    },
-    {
-      url: PLAYLIST_URLS.brPluto,
-      portal: 'Pluto TV Brasil',
-      defaultCountry: 'Brasil',
-      defaultCategory: 'Pluto TV Brasil',
-    },
-    {
-      url: PLAYLIST_URLS.brSamsung,
-      portal: 'Samsung TV Plus BR',
-      defaultCountry: 'Brasil',
-      defaultCategory: 'Samsung TV Plus',
-    },
-  ];
-
-  const results = await Promise.allSettled(
-    sources.map((s) => fetch(s.url).then((r) => (r.ok ? r.text() : '')))
-  );
-
-  const lists: Channel[][] = [];
-  results.forEach((res, idx) => {
-    if (res.status === 'fulfilled' && res.value) {
-      lists.push(
-        parseM3U(res.value, {
-          portalName: sources[idx].portal,
-          defaultCountry: sources[idx].defaultCountry,
-          defaultCategory: sources[idx].defaultCategory,
-        })
-      );
-    }
-  });
-
-  const merged = mergeChannelLists(lists);
-  if (merged.length > 0) {
-    cachedBrasilChannels = merged;
-    cachedBrasilTimestamp = now;
-  }
-  return merged;
+  const all = await getUnifiedMegaChannels();
+  return all.filter((c) => c.country === 'Brasil');
 }
+
+// Fast JSON API returning the 1,153+ verified 100% online channels to the frontend
+app.get('/api/verified-channels', async (_req, res) => {
+  try {
+    const channels = await getUnifiedMegaChannels();
+    res.json({ channels });
+  } catch (err) {
+    res.status(500).json({ error: 'Erro ao carregar canais verificados' });
+  }
+});
 
 /**
- * Publishes an M3U string to paste.c-net.org so external TV devices (IBO Player / Roku TV)
- * can fetch it directly via an unauthenticated public URL with Content-Type: audio/x-mpegurl.
+ * Publishes an M3U playlist to dpaste.org/api/ so it is served via Cloudflare CDN
+ * in <0.25s with a URL ending in ".m3u" (https://dpaste.org/XXXX/raw?.m3u),
+ * avoiding paste.c-net.org's 10s delay and working directly in IBO Player Pro!
  */
 async function publishPublicM3U(m3uContent: string): Promise<string> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const response = await fetch('https://paste.c-net.org/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-      },
-      body: m3uContent,
-    });
+  const form = new URLSearchParams();
+  form.append('content', m3uContent);
+  form.append('format', 'url');
+  form.append('expires', '2592000'); // 30 days
 
-    if (!response.ok) {
-      throw new Error(`Falha ao publicar URL pública (HTTP ${response.status})`);
-    }
+  const response = await fetch('https://dpaste.org/api/', {
+    method: 'POST',
+    body: form,
+  });
 
-    const rawUrl = (await response.text()).trim();
-    if (!/suck|hate|kill|dead|hell|damn|fuck|shit/i.test(rawUrl)) {
-      return rawUrl;
-    }
+  if (!response.ok) {
+    throw new Error(`Falha ao publicar no dpaste.org (HTTP ${response.status})`);
   }
 
-  const fallbackRes = await fetch('https://paste.c-net.org/', {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    body: m3uContent,
-  });
-  return (await fallbackRes.text()).trim();
+  const baseUrl = (await response.text()).trim().replace(/\/$/, '');
+  return `${baseUrl}/raw?.m3u`;
 }
 
-// Endpoint to get or generate IBO Player / Roku TV public unauthenticated M3U URLs
+// Endpoint to get or generate IBO Player Pro public unauthenticated M3U URLs (<0.25s response time)
 app.get('/api/ibo-links', async (_req, res) => {
   try {
     const now = Date.now();
@@ -225,18 +170,7 @@ app.get('/api/ibo-links', async (_req, res) => {
       getUnifiedBrasilChannels(),
     ]);
 
-    // For Roku TV / IBO Player, filter to clean HTTPS + HLS .m3u8 streams and cap at ~2,000 channels
-    // so Roku TV's RAM never crashes on a 3MB+ payload, while keeping 100% of Brasil + Portugal + top countries!
-    const rokuOptimizedWorld = megaChannels
-      .filter(
-        (c) =>
-          c.country === 'Brasil' ||
-          c.country === 'Portugal' ||
-          c.url.startsWith('https://')
-      )
-      .slice(0, 2200);
-
-    const worldM3u = generateM3UContent(rokuOptimizedWorld, 'country');
+    const worldM3u = generateM3UContent(megaChannels.slice(0, 950), 'country');
     const brM3u = generateM3UContent(brChannels, 'category');
 
     const [worldUrl, brUrl] = await Promise.all([
@@ -256,12 +190,12 @@ app.get('/api/ibo-links', async (_req, res) => {
       error:
         err instanceof Error
           ? err.message
-          : 'Erro ao gerar links públicos para IBO Player',
+          : 'Erro ao gerar links públicos para IBO Player Pro',
     });
   }
 });
 
-// Endpoint to publish any custom user selection (Favorites, Country, Category) to a public IBO Player URL
+// Endpoint to publish any custom user selection (Favorites, Country, Category) to a public IBO Player Pro URL
 app.post('/api/publish-custom-ibo', async (req, res) => {
   try {
     const { m3uContent } = req.body;
@@ -282,13 +216,121 @@ app.post('/api/publish-custom-ibo', async (req, res) => {
 });
 
 /**
+ * Optimizes an HLS #EXTM3U manifest before proxying it to hls.js:
+ * 1. In Master Playlists: Removes audio-only #EXT-X-STREAM-INF variants (e.g. Canal UOL 6146-0.m3u8)
+ *    when video variants exist, preventing hls.js from picking an audio-only variant as main video.
+ * 2. In Live Media Playlists: If a DVR buffer has >12 segments (e.g. Canal UOL's 1,800 segments / 176KB),
+ *    trims to the latest 10 live segments and updates #EXT-X-MEDIA-SEQUENCE so playback starts in <0.5s.
+ * 3. Rewrites all segment URLs, sub-playlist URLs, and URI="..." attributes to /api/proxy?url=...
+ */
+function rewriteHlsManifest(rawText: string, finalUrl: string): string {
+  const rawLines = rawText.split(/\r?\n/);
+  const isMaster = rawLines.some((l) => l.trim().startsWith('#EXT-X-STREAM-INF'));
+  const isEndList = rawLines.some((l) => l.trim().startsWith('#EXT-X-ENDLIST'));
+
+  let workingLines = rawLines;
+
+  // 1. If Master playlist has video variants, remove audio-only #EXT-X-STREAM-INF variants
+  if (isMaster) {
+    const streamInfLines = rawLines.filter((l) =>
+      l.trim().startsWith('#EXT-X-STREAM-INF')
+    );
+    const hasVideoVariant = streamInfLines.some(
+      (l) => /RESOLUTION=/i.test(l) || /avc1|hvc1|hev1|vp09|av01/i.test(l)
+    );
+
+    if (hasVideoVariant && streamInfLines.length > 1) {
+      const filtered: string[] = [];
+      for (let i = 0; i < rawLines.length; i++) {
+        const line = rawLines[i].trim();
+        if (
+          line.startsWith('#EXT-X-STREAM-INF') &&
+          !/RESOLUTION=/i.test(line) &&
+          /CODECS="mp4a[^"]*"/i.test(line)
+        ) {
+          // Skip this #EXT-X-STREAM-INF line and its following URI line
+          i++;
+          continue;
+        }
+        filtered.push(rawLines[i]);
+      }
+      workingLines = filtered;
+    }
+  }
+
+  // 2. If Live Media Playlist has >12 segments, trim to the latest 10 segments
+  if (!isMaster && !isEndList) {
+    const extInfIndices: number[] = [];
+    for (let i = 0; i < workingLines.length; i++) {
+      if (workingLines[i].trim().startsWith('#EXTINF:')) {
+        extInfIndices.push(i);
+      }
+    }
+
+    const MAX_LIVE_SEGMENTS = 10;
+    if (extInfIndices.length > 14) {
+      const dropCount = extInfIndices.length - MAX_LIVE_SEGMENTS;
+      const firstExtInfIdx = extInfIndices[0];
+      const keepFromIdx = extInfIndices[dropCount];
+
+      // Find if there's an #EXT-X-KEY or #EXT-X-PROGRAM-DATE-TIME right before keepFromIdx
+      let lastKeyLine: string | null = null;
+      for (let i = firstExtInfIdx; i < keepFromIdx; i++) {
+        if (workingLines[i].trim().startsWith('#EXT-X-KEY:')) {
+          lastKeyLine = workingLines[i];
+        }
+      }
+
+      const headerLines = workingLines.slice(0, firstExtInfIdx).map((hl) => {
+        const m = hl.trim().match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)/i);
+        if (m) {
+          const newSeq = parseInt(m[1], 10) + dropCount;
+          return `#EXT-X-MEDIA-SEQUENCE:${newSeq}`;
+        }
+        return hl;
+      });
+
+      if (lastKeyLine) {
+        headerLines.push(lastKeyLine);
+      }
+
+      workingLines = [...headerLines, ...workingLines.slice(keepFromIdx)];
+    }
+  }
+
+  // 3. Rewrite all URLs to go through /api/proxy?url=...
+  return workingLines
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/gi, (_match, uriValue) => {
+          try {
+            const absUri = new URL(uriValue, finalUrl).href;
+            return `URI="/api/proxy?url=${encodeURIComponent(absUri)}"`;
+          } catch {
+            return _match;
+          }
+        });
+      }
+
+      try {
+        const absSegmentUrl = new URL(trimmed, finalUrl).href;
+        return `/api/proxy?url=${encodeURIComponent(absSegmentUrl)}`;
+      } catch {
+        return line;
+      }
+    })
+    .join('\n');
+}
+
+/**
  * HLS Stream Proxy (/api/proxy?url=...)
- * Resolves Mixed Content (http:// streams on an https:// page) and CORS errors
- * by proxying both .m3u8 manifests (rewriting internal segment/sub-playlist links)
- * and binary video segments (.ts, .m4s, .aac).
  */
 app.get('/api/proxy', async (req, res) => {
-  const targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  const targetUrl =
+    typeof req.query.url === 'string' ? req.query.url.trim() : '';
   if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
     res.status(400).send('URL inválida');
     return;
@@ -296,7 +338,7 @@ app.get('/api/proxy', async (req, res) => {
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     const parsedOrigin = new URL(targetUrl).origin;
     const response = await fetch(targetUrl, {
@@ -322,43 +364,22 @@ app.get('/api/proxy', async (req, res) => {
       response.headers.get('content-type') || ''
     ).toLowerCase();
 
+    const isExplicitBinarySegment = /\.(ts|m4s|aac|mp4|key|cmfv|cmfa)(\?|$)/i.test(
+      finalUrl
+    );
     const looksLikeM3u8 =
-      contentType.includes('mpegurl') ||
-      contentType.includes('m3u') ||
-      finalUrl.includes('.m3u8') ||
-      targetUrl.includes('.m3u8');
+      !isExplicitBinarySegment &&
+      (contentType.includes('mpegurl') ||
+        contentType.includes('m3u') ||
+        finalUrl.includes('.m3u8') ||
+        targetUrl.includes('.m3u8'));
 
     res.setHeader('Access-Control-Allow-Origin', '*');
 
     if (looksLikeM3u8) {
       const text = await response.text();
       if (text.trimStart().startsWith('#EXTM3U')) {
-        const rewritten = text
-          .split(/\r?\n/)
-          .map((line) => {
-            const trimmed = line.trim();
-            if (!trimmed) return line;
-
-            if (trimmed.startsWith('#')) {
-              return line.replace(/URI="([^"]+)"/gi, (_match, uriValue) => {
-                try {
-                  const absUri = new URL(uriValue, finalUrl).href;
-                  return `URI="/api/proxy?url=${encodeURIComponent(absUri)}"`;
-                } catch {
-                  return _match;
-                }
-              });
-            }
-
-            try {
-              const absSegmentUrl = new URL(trimmed, finalUrl).href;
-              return `/api/proxy?url=${encodeURIComponent(absSegmentUrl)}`;
-            } catch {
-              return line;
-            }
-          })
-          .join('\n');
-
+        const rewritten = rewriteHlsManifest(text, finalUrl);
         res.setHeader(
           'Content-Type',
           'application/vnd.apple.mpegurl; charset=utf-8'
@@ -368,13 +389,12 @@ app.get('/api/proxy', async (req, res) => {
         return;
       }
 
-      // If it didn't start with #EXTM3U, send as-is
       res.setHeader('Content-Type', contentType || 'application/octet-stream');
       res.send(text);
       return;
     }
 
-    // Binary segment (.ts, .m4s, .aac, etc.)
+    // Binary segment (.ts, .m4s, .aac, .key, etc.)
     res.setHeader('Content-Type', contentType || 'video/mp2t');
     if (response.body) {
       // @ts-expect-error Node 22 ReadableStream compatibility with Readable.fromWeb

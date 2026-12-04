@@ -55,26 +55,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     detail: '',
   });
 
+  const manifestParsedRef = useRef<boolean>(false);
+  const mediaRecoveryCountRef = useRef<number>(0);
+  const networkRecoveryCountRef = useRef<number>(0);
+  const triedDirectFallbackRef = useRef<boolean>(false);
+
   const getProxiedUrl = (rawUrl: string) =>
-    `/api/proxy?url=${encodeURIComponent(rawUrl)}`;
+    `${window.location.origin}/api/proxy?url=${encodeURIComponent(rawUrl)}`;
 
   const initStream = useCallback(
-    (forceProxy = false) => {
+    (useDirectHttps = false) => {
       const video = videoRef.current;
       if (!video) return;
 
       setIsLoading(true);
       setErrorState({ hasError: false, message: '', detail: '' });
+      manifestParsedRef.current = false;
+      mediaRecoveryCountRef.current = 0;
+      networkRecoveryCountRef.current = 0;
 
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
 
-      // Always route http:// streams through our HTTPS backend proxy (/api/proxy)
-      // so the browser NEVER blocks them for Mixed Content (HTTP inside HTTPS).
-      // Also use the proxy if direct HTTPS failed due to CORS.
-      const shouldUseProxy = forceProxy || channel.url.startsWith('http://');
+      // Use our HTTPS proxy by default so we bypass CORS, Mixed Content (HTTP on HTTPS),
+      // audio-only variant traps, and bloated DVR playlists. If a CDN blocks datacenter IPs
+      // and supports HTTPS CORS directly, we can fall back to direct HTTPS automatically.
+      const canUseDirectHttps =
+        useDirectHttps && channel.url.startsWith('https://');
+      const shouldUseProxy = !canUseDirectHttps;
       setUsingProxy(shouldUseProxy);
 
       const effectiveStreamUrl = shouldUseProxy
@@ -83,12 +93,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       if (Hls.isSupported()) {
         const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: true,
-          backBufferLength: 60,
-          manifestLoadingTimeOut: 10000,
-          manifestLoadingMaxRetry: 1,
-          levelLoadingTimeOut: 10000,
+          enableWorker: false,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 30,
+          manifestLoadingTimeOut: 15000,
+          manifestLoadingMaxRetry: 2,
+          levelLoadingTimeOut: 15000,
+          levelLoadingMaxRetry: 2,
+          fragLoadingTimeOut: 15000,
+          fragLoadingMaxRetry: 3,
         });
 
         hlsRef.current = hls;
@@ -96,6 +110,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          manifestParsedRef.current = true;
           setIsLoading(false);
           video.volume = isMuted ? 0 : volume;
           video
@@ -104,33 +119,64 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               setIsPlaying(true);
             })
             .catch(() => {
-              setIsPlaying(false);
+              // If autoplay with sound is blocked by browser policy, start muted
+              video.muted = true;
+              setIsMuted(true);
+              video
+                .play()
+                .then(() => setIsPlaying(true))
+                .catch(() => setIsPlaying(false));
             });
         });
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (data.fatal) {
-            hls.destroy();
-            hlsRef.current = null;
-
-            // If we tried direct HTTPS first and it failed (e.g. CORS block),
-            // automatically retry via our backend HTTPS proxy before showing an error!
-            if (!shouldUseProxy) {
-              initStream(true);
-              return;
-            }
-
-            setIsLoading(false);
-            setIsPlaying(false);
-
-            setErrorState({
-              hasError: true,
-              message:
-                'Sinal deste canal está temporariamente fora do ar na emissora.',
-              detail:
-                'Tentamos conectar diretamente e via túnel HTTPS seguro, mas o servidor original desta transmissão não respondeu ou está com bloqueio regional.',
-            });
+          if (!data.fatal) {
+            return;
           }
+
+          if (
+            data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+            mediaRecoveryCountRef.current < 3
+          ) {
+            mediaRecoveryCountRef.current += 1;
+            hls.recoverMediaError();
+            return;
+          }
+
+          if (
+            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+            manifestParsedRef.current &&
+            networkRecoveryCountRef.current < 3
+          ) {
+            networkRecoveryCountRef.current += 1;
+            hls.startLoad();
+            return;
+          }
+
+          hls.destroy();
+          hlsRef.current = null;
+
+          // If proxy failed before manifest parsed and stream is HTTPS, try direct browser connection once
+          if (
+            shouldUseProxy &&
+            channel.url.startsWith('https://') &&
+            !triedDirectFallbackRef.current
+          ) {
+            triedDirectFallbackRef.current = true;
+            initStream(true);
+            return;
+          }
+
+          setIsLoading(false);
+          setIsPlaying(false);
+
+          setErrorState({
+            hasError: true,
+            message:
+              'Sinal deste canal está temporariamente fora do ar na emissora.',
+            detail:
+              'Tentamos conectar via túnel HTTPS seguro e diretamente na emissora, mas o servidor original desta transmissão não respondeu ou exige IP local.',
+          });
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = effectiveStreamUrl;
@@ -142,10 +188,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             .catch(() => setIsPlaying(false));
         });
         video.addEventListener('error', () => {
-          if (!shouldUseProxy) {
-            initStream(true);
-            return;
-          }
           setIsLoading(false);
           setErrorState({
             hasError: true,
@@ -168,6 +210,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
 
   useEffect(() => {
+    triedDirectFallbackRef.current = false;
     initStream(false);
     return () => {
       if (hlsRef.current) {
@@ -342,7 +385,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
-                  onClick={() => initStream(true)}
+                  onClick={() => {
+                    triedDirectFallbackRef.current = false;
+                    initStream(false);
+                  }}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -416,7 +462,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => initStream(true)}
+                onClick={() => {
+                  triedDirectFallbackRef.current = false;
+                  initStream(false);
+                }}
                 className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 title="Recarregar Sinal via Proxy HTTPS"
               >
