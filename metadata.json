@@ -1,0 +1,6 @@
+{
+  "name": "CXStream TV Ao Vivo",
+  "description": "Plataforma moderna para assistir milhares de canais de TV ao vivo online do Brasil e do mundo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
